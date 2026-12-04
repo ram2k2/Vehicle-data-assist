@@ -52,8 +52,8 @@ def _format_number(value: float) -> str:
 
 
 def summarize_vehicle_csv(csv_content: str, filename: str = "uploaded_data.csv") -> str:
-    """Calculate the requested vehicle summary from valid CSV values."""
-    reader = csv.DictReader(io.StringIO(csv_content or ""))
+    """Calculate the requested vehicle summary from valid semicolon-delimited CSV values."""
+    reader = csv.DictReader(io.StringIO(csv_content or ""), delimiter=";")
     if not reader.fieldnames:
         return "**Summary**\n\nCould not summarize the CSV because it is empty or has no header row."
 
