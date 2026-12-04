@@ -5,18 +5,71 @@ import re
 from statistics import mean
 
 
-_REQUIRED_COLUMNS = {
-    "distance": "Total distance (km)",
-    "fuel": "Fuel efficiency",
-    "soh": "High voltage battery State of Health (SOH).",
-    "speed": "Current vehicle speed.",
+_COLUMN_ALIASES = {
+    "distance": (
+        "total distance (km)",
+        "total distance km",
+        "odometer (km)",
+        "odometer km",
+    ),
+    "fuel": (
+        "fuel efficiency",
+        "average fuel efficiency",
+    ),
+    "soh": (
+        "high voltage battery state of health (soh)",
+        "high voltage battery state of health soh",
+        "battery state of health",
+        "battery soh",
+        "state of health",
+    ),
+    "speed": (
+        "current vehicle speed",
+        "vehicle speed",
+        "current speed",
+        "speed",
+    ),
 }
 _INVALID_VALUES = {"", "NV", "NA"}
 _NUMBER_PREFIX = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
 def _normalize_header(value: str) -> str:
-    return " ".join((value or "").strip().casefold().split())
+    """Normalize punctuation and whitespace while preserving all header words."""
+    value = (value or "").strip().casefold()
+    value = re.sub(r"[()\[\].,:]", " ", value)
+    return " ".join(value.split())
+
+
+def _resolve_columns(fieldnames):
+    normalized_headers = {
+        _normalize_header(header): header
+        for header in fieldnames
+        if header
+    }
+
+    resolved = {}
+    for key, aliases in _COLUMN_ALIASES.items():
+        match = None
+        for alias in aliases:
+            match = normalized_headers.get(_normalize_header(alias))
+            if match:
+                break
+
+        if match is None:
+            alias_words = tuple(_normalize_header(alias).split() for alias in aliases)
+            candidates = []
+            for normalized, original in normalized_headers.items():
+                if any(
+                    all(word in normalized.split() for word in words)
+                    for words in alias_words
+                ):
+                    candidates.append(original)
+            match = candidates[0] if len(candidates) == 1 else None
+
+        resolved[key] = match
+
+    return resolved
 
 
 def _parse_numeric(value):
@@ -25,7 +78,6 @@ def _parse_numeric(value):
     if text.upper() in _INVALID_VALUES:
         return None
 
-    # CSV numeric values may use a thousands separator; remove it before parsing.
     normalized = text.replace(",", "")
     match = _NUMBER_PREFIX.match(normalized)
     if not match:
@@ -35,6 +87,7 @@ def _parse_numeric(value):
         number = float(match.group(0))
     except ValueError:
         return None
+
     if not math.isfinite(number):
         return None
 
@@ -52,17 +105,14 @@ def _format_number(value: float) -> str:
 
 
 def summarize_vehicle_csv(csv_content: str, filename: str = "uploaded_data.csv") -> str:
-    """Calculate the requested vehicle summary from valid semicolon-delimited CSV values."""
+    """Calculate vehicle metrics from a semicolon-delimited CSV."""
     reader = csv.DictReader(io.StringIO(csv_content or ""), delimiter=";")
     if not reader.fieldnames:
         return "**Summary**\n\nCould not summarize the CSV because it is empty or has no header row."
 
-    headers = {_normalize_header(header): header for header in reader.fieldnames if header}
-    resolved = {
-        key: headers.get(_normalize_header(label))
-        for key, label in _REQUIRED_COLUMNS.items()
-    }
-    columns = {key: [] for key in _REQUIRED_COLUMNS}
+    resolved = _resolve_columns(reader.fieldnames)
+    columns = {key: [] for key in _COLUMN_ALIASES}
+
     for row in reader:
         for key, header in resolved.items():
             if header is None:
@@ -95,8 +145,10 @@ def summarize_vehicle_csv(csv_content: str, filename: str = "uploaded_data.csv")
     if unavailable("fuel"):
         average_fuel = "Not available (column missing or no valid values)"
     else:
-        fuel_unit = unit_for("fuel", "unit not specified")
-        average_fuel = f"{_format_number(mean(value for value, _ in columns['fuel']))} {fuel_unit}"
+        fuel_unit = unit_for("fuel")
+        average_fuel = _format_number(mean(value for value, _ in columns["fuel"]))
+        if fuel_unit:
+            average_fuel += f" {fuel_unit}"
 
     if unavailable("soh"):
         latest_soh = "Not available (column missing or no valid values)"
