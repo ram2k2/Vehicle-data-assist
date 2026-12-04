@@ -1,5 +1,6 @@
 import streamlit as st
 from agentic_pm import run_pm_agent
+from vehicle_summary import summarize_vehicle_csv
 
 st.set_page_config(page_title="Vehicle Data Assist", layout="wide")
 st.title("🧠 Vehicle Data Assist")
@@ -19,17 +20,16 @@ if uploaded_file:
         st.session_state["filename"] = uploaded_file.name
         st.session_state["csv_content"] = csv_content
         st.session_state["file_processed"] = False
+        st.session_state["messages"] = []
 
     if not st.session_state.get("file_processed", False):
-        with st.spinner("Analyzing vehicle data..."):
-            output = run_pm_agent(
-                "Vehicle data analysis",
-                filename=st.session_state["filename"],
-                csv_content=st.session_state["csv_content"],
-            )
-            st.session_state["messages"].append(
-                {"role": "assistant", "content": output["output"]}
-            )
+        summary = summarize_vehicle_csv(
+            st.session_state["csv_content"],
+            filename=st.session_state["filename"],
+        )
+        st.session_state["messages"].append(
+            {"role": "assistant", "content": summary}
+        )
         st.session_state["file_processed"] = True
 
 # Display chat history
