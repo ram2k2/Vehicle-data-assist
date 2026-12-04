@@ -23,9 +23,22 @@ llm = ChatGoogleGenerativeAI(
 
 
 def response_text(response) -> str:
-    """Normalize LangChain response content to a string."""
+    """Return readable text from either string or block-based model content."""
     content = response.content
-    return content if isinstance(content, str) else str(content)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        text_parts = []
+        for block in content:
+            if isinstance(block, str):
+                text_parts.append(block)
+            elif isinstance(block, dict) and block.get("type") == "text":
+                text = block.get("text")
+                if text:
+                    text_parts.append(str(text))
+        if text_parts:
+            return "\n".join(text_parts)
+    return str(content)
 
 
 # 3. Agent Helper
@@ -38,14 +51,14 @@ def simple_agent(name: str, prompt_template: str) -> Runnable:
 
         resolved_template = prompt_template.replace("{filename}", filename)
         full_prompt = (
-            f"{resolved_template}\n\nCSV Content:\n{csv_content}\n\n"
-            f"Problem Statement: {input_text}\n\n{history}"
+            f"{resolved_template}\n\nCSV data (semicolon-delimited):\n{csv_content}\n\n"
+            f"User's original request: {input_text}\n\n{history}"
         )
         if state.get("user_input"):
-            full_prompt += f"\n\nFollow-up Question: {state['user_input']}"
+            full_prompt += f"\n\nUser's follow-up question: {state['user_input']}"
 
         response = llm.invoke([HumanMessage(content=full_prompt)])
-        content = response_text(response)
+        content = response_text(response).strip()
 
         return {
             **state,
@@ -60,20 +73,20 @@ def simple_agent(name: str, prompt_template: str) -> Runnable:
 # 4. Chief Agent
 def chief_agent(state: dict) -> dict:
     input_text = state.get("input", "")
+    user_input = state.get("user_input", "")
     csv_content = state.get("csv_content", "")[:1000]
 
     decision_prompt = f"""
-You are the Chief Agent. Based on the user's request and the CSV content, decide which ONE of the following agents should be invoked:
+Choose the best single agent for the user's request. Return only one exact name:
 
-- "summarizer"
-- "insight_generator"
-- "question_generator"
-- "visualization_agent"
+- summarizer: explain the data or answer a general question about it
+- insight_generator: explore trends, patterns, anomalies, or driving behavior
+- question_generator: suggest useful follow-up questions
+- visualization_agent: the user specifically asks for a chart, graph, or visual
 
-Only return exactly one agent name. Do not explain.
-
-User input: {input_text}
-CSV content (truncated): {csv_content}
+User request: {input_text}
+Follow-up question: {user_input}
+CSV sample: {csv_content}
 """
 
     response = llm.invoke([HumanMessage(content=decision_prompt)])
@@ -85,7 +98,12 @@ CSV content (truncated): {csv_content}
         "question_generator",
         "visualization_agent",
     }
-    next_agent = content if content in valid_agents else "summarizer"
+    # Allow harmless surrounding whitespace/punctuation, but do not expose
+    # unexpected model output as a graph route.
+    next_agent = next(
+        (agent for agent in valid_agents if content.strip(' \t\n\r.,\"\'`') == agent),
+        "summarizer",
+    )
 
     return {
         **state,
@@ -95,39 +113,30 @@ CSV content (truncated): {csv_content}
 
 # 5. Define Agents
 summarizer = simple_agent(
-    "Summarizer Agent",
-    """You are a summarization agent. Do not generate code or visualizations.
+    "Vehicle Data Analyst",
+    """You are a friendly vehicle data analyst speaking directly to the vehicle owner.
+Answer the user's question first in natural, conversational language. Avoid robotic labels such as 'Key Metrics' and do not repeat the question as a heading.
 
-Summarize the cleaned vehicle data using the following format:
+Use the CSV as the source of truth. Include a short 'What the data shows' section with 2–4 useful statistics (with units and the date/range when available), followed by a plain-language interpretation relevant to the question. For driving behavior, consider driving mode, speed, distance, idle time, and other relevant fields that actually exist in the file. Explain what the numbers suggest without judging the driver.
 
-📊 **Key Metrics**
-Choose the 5 most relevant metrics from the dataset. Present them as short bullet points with units — no full sentences. Example:
-- Metric Name: Value or Range
+Never invent values, units, context, or trends. Distinguish observation from interpretation, and do not claim one metric caused another based on correlation alone. If a requested metric is absent, say so plainly and continue with the available data. Keep the answer concise and easy to scan.
 
-💡 **Insights**
-Write 3 full-sentence bullet points highlighting trends, anomalies, or patterns. Use plain language and avoid technical jargon.
-
-Do not ask the user to choose metrics. Select what’s most meaningful based on the data. Only include metrics and insights that show variation or behavior worth noting.
-
-Add footer: 'Data extracted from {filename}'""",
+When a small visual would make a trend clearer, add a compact text bar chart using values copied from the data; otherwise do not add one. Do not output Python, JSON, chart specifications, or model/tool metadata. Finish with: _Data extracted from {filename}_""",
 )
 
 insight_generator = simple_agent(
-    "Insight Generator Agent",
-    "Analyze the summary and generate interesting insights, patterns, or anomalies. Add footer: 'Data extracted from {filename}'",
+    "Vehicle Data Analyst",
+    """Answer the user's question in a friendly, conversational way. Analyze only the supplied CSV, and lead with the direct answer. Then give a concise set of relevant statistics with units and dates, explain the most useful patterns in plain language, and distinguish observed patterns from possible interpretations. Do not infer causation, invent facts, or include irrelevant metrics. If a field needed to answer is missing, mention that and use the available evidence. Add a compact text bar chart only when it genuinely helps explain a trend, using values from the data. Do not output code, JSON, chart specifications, or metadata. Finish with: _Data extracted from {filename}_""",
 )
 
 question_generator = simple_agent(
     "Question Generator Agent",
-    """Based on the insights, suggest 3–5 follow-up questions in a conversational tone, e.g.:
-- 'Would you like to check the trend of oil temperature over the last 7 days?'
-- 'Should we explore how fuel efficiency varied across different driving speeds?'
-Add footer: 'Data extracted from {filename}'""",
+    """Suggest 3–5 useful follow-up questions in a warm, conversational tone. Tailor them to patterns and fields present in the supplied vehicle data; do not suggest questions about fields that are absent. Keep them concise and add the footer: _Data extracted from {filename}_""",
 )
 
 visualization_agent = simple_agent(
     "Visualization Agent",
-    "Generate a visualization specification for key metrics like distance, fuel efficiency, battery SOH, and speed. Include chart type, fields, title, and any units. Do not claim that an image was generated. Add footer: 'Data extracted from {filename}'",
+    """Respond conversationally and provide a compact visual representation of the requested data when the CSV supports it. Use a simple text bar chart with clearly labeled categories/dates and values, then briefly explain what it shows. Choose only fields actually present in the CSV, preserve units, and do not invent or extrapolate values. If a rendered chart cannot be produced from this text-only response, be transparent and provide the text chart rather than claiming an image was generated. Do not output Python or JSON. Finish with: _Data extracted from {filename}_""",
 )
 
 # 6. Build LangGraph
@@ -180,8 +189,7 @@ def run_pm_agent(
     question_display = follow_up if follow_up else problem_statement
     agent_response = final_state.get("output", "No agent response was generated.")
     final_state["output"] = (
-        f"**Your Question:** {question_display}\n\n"
-        f"**Agent Response:**\n{agent_response}"
+        f"**Your Question:** {question_display}\n\n{agent_response}"
     )
 
     print("\nFinal Output:\n")
